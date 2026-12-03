@@ -158,45 +158,46 @@ def _detect_stock_from_html(html: str, product: Product) -> Stock:
 
 
 # ---------------------------------------------------------------------------
-# Fetch via ScraperAPI with per-request retry
+# Fetch via ScrapingAnt with per-request retry
 # ---------------------------------------------------------------------------
-def _fetch_via_scraperapi(url: str, api_key: str) -> str:
+def _fetch_via_scrapingant(url: str, api_key: str) -> str:
     from curl_cffi import requests as cf_requests
 
     params = {
-        "api_key":      api_key,
-        "url":          url,
-        "render":       "true",
-        "country_code": "nl",
+        "url":               url,
+        "x-api-key":         api_key,
+        "browser":           "false",
+        "return_page_source": "true",
     }
-    api_url = "https://api.scraperapi.com/?" + urllib.parse.urlencode(params)
+    api_url = "https://api.scrapingant.com/v2/general?" + urllib.parse.urlencode(params)
 
     for attempt in range(1, 4):
-        r = cf_requests.get(api_url, timeout=90, impersonate="chrome131")
+        r = cf_requests.get(api_url, timeout=60, impersonate="chrome131")
         if r.status_code == 200:
             return r.text
-        log.warning("ScraperAPI attempt %d/3 returned %d for %s", attempt, r.status_code, url.split('/ua/')[1])
+        log.warning("ScrapingAnt attempt %d/3 returned %d for %s",
+                    attempt, r.status_code, url.split('/ua/')[1])
         if attempt < 3:
             time.sleep(15)
 
-    raise RuntimeError(f"ScraperAPI failed after 3 attempts for {url}.")
+    raise RuntimeError(f"ScrapingAnt failed after 3 attempts for {url}.")
 
 
 # ---------------------------------------------------------------------------
 # Single session — checks all products
 # ---------------------------------------------------------------------------
 def _run_session() -> dict[Product, Stock]:
-    api_key = setting("SCRAPERAPI_KEY")
+    api_key = setting("SCRAPINGANT_KEY")
     if not api_key:
-        raise RuntimeError("Configure SCRAPERAPI_KEY in .env or as env var.")
+        raise RuntimeError("Configure SCRAPINGANT_KEY in .env or as env var.")
 
     results: dict[Product, Stock] = {}
     for product in PRODUCTS:
-        html   = _fetch_via_scraperapi(product.url, api_key)
+        html   = _fetch_via_scrapingant(product.url, api_key)
         status = _detect_stock_from_html(html, product)
         results[product] = status
         log.info("[%s] %s", product.name, status.value)
-        time.sleep(3)
+        time.sleep(2)
 
     return results
 
