@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-NKON stock monitor — Camoufox edition with proxy support.
+NKON stock monitor — ScraperAPI edition.
 
-Camoufox is a patched Firefox that passes Cloudflare Bot Management.
-A residential proxy is used when PROXY_URL env var is set (required on
-datacenter IPs like GitHub Actions / Google Cloud).
+ScraperAPI handles Cloudflare bypass with JS rendering from NL residential IPs.
+No browser required locally. Works from any cloud/CI environment.
 
 CLI:
   python stock_monitor.py               # monitor: check all + notify on change
@@ -146,114 +145,67 @@ def record_stock(state_file: Path, current: Stock, notify: Callable) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Browser helpers
+# Stock detection from HTML
 # ---------------------------------------------------------------------------
-def _navigate(page, url: str, description: str) -> None:
-    from urllib.parse import urlparse
-    response = page.goto(url, wait_until="domcontentloaded", timeout=45_000)
-    if response is None:
-        raise RuntimeError(f"NKON returned no response for {description}.")
-    if not response.ok:
-        raise RuntimeError(f"NKON returned HTTP {response.status} for {description}.")
-    parsed = urlparse(page.url)
-    if parsed.scheme != "https" or parsed.hostname != "www.nkon.nl":
-        raise RuntimeError("NKON redirected outside its storefront.")
-
-
-def _detect_stock(page, product: Product) -> Stock:
-    page.get_by_role("heading", level=1, name=re.compile(
-        re.escape(product.name.split()[0]), re.IGNORECASE
-    )).wait_for(timeout=30_000)
-
-    out_of_stock = page.locator("text=/^(Немає в наявності|Out of stock)$/i")
-    add_to_cart  = page.locator("button#product-addtocart-button").or_(
-        page.get_by_role("button", name=re.compile(
-            r"^(Додати (до|в) кошик|У кошик|Add to Cart)$", re.IGNORECASE
-        ))
-    )
-
-    deadline = time.monotonic() + 15
-    while True:
-        try:
-            oos = out_of_stock.count()
-        except Exception:
-            oos = 0
-        try:
-            atc = add_to_cart.count()
-        except Exception:
-            atc = 0
-        if oos > 0 or atc > 0:
-            break
-        if time.monotonic() > deadline:
-            raise RuntimeError(
-                f"[{product.name}] Timed out: no stock signal found."
-            )
-        time.sleep(0.3)
-
-    unavailable = out_of_stock.first.is_visible()
-    buyable     = add_to_cart.first.is_visible()
-    if unavailable == buyable:
-        raise RuntimeError(f"[{product.name}] Stock signals contradictory.")
-    return Stock.OUT_OF_STOCK if unavailable else Stock.IN_STOCK
+def _detect_stock_from_html(html: str, product: Product) -> Stock:
+    has_oos = "Немає в наявності" in html or "Out of stock" in html
+    has_atc = "product-addtocart-button" in html
+    if has_atc:
+        return Stock.IN_STOCK
+    if has_oos:
+        return Stock.OUT_OF_STOCK
+    raise RuntimeError(f"[{product.name}] Cannot determine stock status from HTML.")
 
 
 # ---------------------------------------------------------------------------
-# Single browser session
+# Fetch via ScraperAPI
 # ---------------------------------------------------------------------------
-def _run_session(headed: bool) -> dict[Product, Stock]:
-    from camoufox.sync_api import Camoufox
-    from camoufox.fingerprints import Screen
+def _fetch_via_scraperapi(url: str, api_key: str) -> str:
+    from curl_cffi import requests as cf_requests
 
-    proxy_url = setting("PROXY_URL")
-    proxy_cfg = None
-    if proxy_url:
-        from urllib.parse import urlparse
-        p = urlparse(proxy_url)
-        proxy_cfg = {
-            "server":   f"{p.scheme}://{p.hostname}:{p.port}",
-            "username": p.username or "",
-            "password": p.password or "",
-        }
-        log.info("Using proxy: %s://%s:%s", p.scheme, p.hostname, p.port)
+    params = {
+        "api_key":      api_key,
+        "url":          url,
+        "render":       "true",    # JS rendering needed for Cloudflare
+        "country_code": "nl",      # NL IP works against nkon.nl
+    }
+    api_url = "https://api.scraperapi.com/?" + urllib.parse.urlencode(params)
+    r = cf_requests.get(api_url, timeout=60, impersonate="chrome131")
+    if r.status_code == 500:
+        raise RuntimeError(f"ScraperAPI failed (500) for {url} — quota may be exceeded.")
+    if r.status_code != 200:
+        raise RuntimeError(f"ScraperAPI returned HTTP {r.status_code} for {url}.")
+    return r.text
 
-    with Camoufox(
-        headless=not headed,
-        geoip=True,
-        locale=["uk-UA", "uk", "ru", "en-US", "en"],
-        screen=Screen(min_width=1280, max_width=1920, min_height=800, max_height=1080),
-        os="windows",
-        i_know_what_im_doing=True,
-        proxy=proxy_cfg,
-    ) as browser:
-        page = browser.new_page()
-        try:
-            results: dict[Product, Stock] = {}
-            for product in PRODUCTS:
-                _navigate(page, product.url, product.name)
-                status = _detect_stock(page, product)
-                results[product] = status
-                log.info("[%s] %s", product.name, status.value)
-            return results
-        except Exception:
-            if headed:
-                shot = STATE_DIR / "nkon-error.png"
-                shot.parent.mkdir(parents=True, exist_ok=True)
-                page.screenshot(path=str(shot))
-                log.error("Screenshot saved to %s", shot)
-                time.sleep(90)
-            raise
+
+# ---------------------------------------------------------------------------
+# Single session — checks all products
+# ---------------------------------------------------------------------------
+def _run_session() -> dict[Product, Stock]:
+    api_key = setting("SCRAPERAPI_KEY")
+    if not api_key:
+        raise RuntimeError("Configure SCRAPERAPI_KEY in .env or as env var.")
+
+    results: dict[Product, Stock] = {}
+    for product in PRODUCTS:
+        html   = _fetch_via_scraperapi(product.url, api_key)
+        status = _detect_stock_from_html(html, product)
+        results[product] = status
+        log.info("[%s] %s", product.name, status.value)
+        time.sleep(2)   # small delay between requests
+
+    return results
 
 
 # ---------------------------------------------------------------------------
 # Public check with retry
 # ---------------------------------------------------------------------------
 def check_all() -> dict[Product, Stock]:
-    headed    = os.environ.get("NKON_HEADED") == "1"
     last_exc: Exception | None = None
 
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            results = _run_session(headed)
+            results = _run_session()
             if attempt > 1:
                 log.info("Succeeded on attempt %d.", attempt)
             return results
@@ -273,40 +225,25 @@ def check_all() -> dict[Product, Stock]:
 # Simulate stock (offline self-test)
 # ---------------------------------------------------------------------------
 def simulate_stock() -> None:
-    from camoufox.sync_api import Camoufox
-
-    sim_product = Product(
-        name="TEST PRODUCT", url="about:blank",
-        state_file=Path("unused"),
-    )
+    sim_product = Product(name="TEST", url="", state_file=Path("unused"))
 
     with tempfile.TemporaryDirectory(prefix="nkon-sim-") as tmpdir:
         state_file    = Path(tmpdir) / "stock.txt"
         notifications: list[Stock] = []
 
-        with Camoufox(headless=True, i_know_what_im_doing=True) as browser:
-            page = browser.new_page()
-            for expected in [Stock.OUT_OF_STOCK, Stock.IN_STOCK, Stock.IN_STOCK]:
-                markup = (
-                    "<p>Немає в наявності</p>"
-                    if expected == Stock.OUT_OF_STOCK
-                    else "<button id='product-addtocart-button'>Додати</button>"
-                )
-                page.set_content(f"<h1>TEST PRODUCT</h1>{markup}")
-
-                # simulate_stock uses simplified detection (no heading wait)
-                html = page.content()
-                has_oos = "Немає в наявності" in html
-                has_atc = "product-addtocart-button" in html
-                actual  = Stock.OUT_OF_STOCK if (has_oos and not has_atc) else Stock.IN_STOCK
-
-                if actual != expected:
-                    raise AssertionError(f"Expected {expected}, got {actual}")
-                record_stock(state_file, actual, lambda: notifications.append(actual))
-                log.info("%s | notifications so far: %d", actual.value, len(notifications))
+        for expected, html in [
+            (Stock.OUT_OF_STOCK, "<p>Немає в наявності</p>"),
+            (Stock.IN_STOCK,     "<button id='product-addtocart-button'>Додати</button>"),
+            (Stock.IN_STOCK,     "<button id='product-addtocart-button'>Додати</button>"),
+        ]:
+            actual = _detect_stock_from_html(html, sim_product)
+            if actual != expected:
+                raise AssertionError(f"Expected {expected}, got {actual}")
+            record_stock(state_file, actual, lambda: notifications.append(actual))
+            log.info("%s | notifications: %d", actual.value, len(notifications))
 
         if notifications != [Stock.IN_STOCK]:
-            raise AssertionError(f"Expected exactly one IN_STOCK notification, got: {notifications}")
+            raise AssertionError(f"Expected one IN_STOCK notification, got: {notifications}")
         log.info("Simulation passed OK")
 
 

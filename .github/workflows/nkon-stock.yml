@@ -2,7 +2,7 @@ name: NKON stock monitor
 
 on:
   schedule:
-    - cron: '0,15,30,45 * * * *'   # every 15 minutes
+    - cron: '0 */2 * * *'   # every 2 hours (fits ScraperAPI free 1000 credits/month)
   workflow_dispatch:
     inputs:
       mode:
@@ -34,25 +34,8 @@ jobs:
           python-version: '3.12'
           cache: pip
 
-      - name: Install Python dependencies
+      - name: Install dependencies
         run: pip install -r requirements.txt
-
-      - name: Cache Camoufox browser binary
-        uses: actions/cache@v4.2.2
-        with:
-          path: ~/.cache/camoufox
-          key: camoufox-${{ runner.os }}-0.5.9
-
-      - name: Download Camoufox browser binary
-        run: python -m camoufox fetch
-
-      - name: Install Firefox system dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-0 libdbus-glib-1-2 libx11-xcb1 \
-            libxtst6 libxrandr2 libxcomposite1 libxdamage1 libxfixes3 \
-            libxi6 libasound2t64 libgbm1 libnss3 libxkbcommon0 xvfb
 
       - name: Restore stock state
         if: env.MODE == 'monitor'
@@ -62,27 +45,11 @@ jobs:
           key: nkon-stock-v1-${{ github.run_id }}
           restore-keys: nkon-stock-v1-
 
-      - name: Diagnose proxy and connectivity
-        env:
-          PROXY_URL: ${{ secrets.PROXY_URL }}
-        run: |
-          # Check what IP the proxy gives us
-          PROXY_IP=$(curl -s --proxy "$PROXY_URL" https://ipinfo.io/ip 2>/dev/null || echo "failed")
-          echo "Proxy IP: $PROXY_IP"
-          # Check if nkon.nl responds via proxy with curl-impersonate headers
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-            --proxy "$PROXY_URL" \
-            -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
-            -H "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" \
-            -H "Accept-Language: uk-UA,uk;q=0.9,en-US;q=0.8" \
-            "https://www.nkon.nl/ua/m50lt.html" 2>/dev/null || echo "failed")
-          echo "nkon.nl status via curl+proxy: $STATUS"
-
-      - name: Run monitor
+      - name: Run
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
-          PROXY_URL:          ${{ secrets.PROXY_URL }}
+          SCRAPERAPI_KEY:     ${{ secrets.SCRAPERAPI_KEY }}
         run: |
           case "$MODE" in
             monitor)        python stock_monitor.py ;;
