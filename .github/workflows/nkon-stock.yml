@@ -2,7 +2,7 @@ name: NKON stock monitor
 
 on:
   schedule:
-    - cron: '0 6 * * *'   # 08:00 Kyiv time (UTC+2) every day
+    - cron: '*/20 6-21 * * *'  # every 20 min from 08:00 to 23:00 Kyiv (UTC+2)
   workflow_dispatch:
     inputs:
       mode:
