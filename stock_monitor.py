@@ -149,10 +149,20 @@ def record_stock(state_file: Path, current: Stock, notify: Callable) -> None:
 # ---------------------------------------------------------------------------
 def _detect_stock_from_html(html: str, product: Product) -> Stock:
     has_oos = "Немає в наявності" in html or "Out of stock" in html
-    has_atc = "product-addtocart-button" in html
-    if has_atc:
-        return Stock.IN_STOCK
+
+    # Check if add-to-cart button exists AND is not disabled
+    import re as _re
+    atc_match = _re.search(
+        r'id=["\']product-addtocart-button["\'][^>]*>', html
+    )
+    has_atc_active = bool(atc_match) and "disabled" not in (atc_match.group(0) if atc_match else "")
+
     if has_oos:
+        return Stock.OUT_OF_STOCK
+    if has_atc_active:
+        return Stock.IN_STOCK
+    # Button present but disabled = out of stock
+    if "product-addtocart-button" in html:
         return Stock.OUT_OF_STOCK
     raise RuntimeError(f"[{product.name}] Cannot determine stock status from HTML.")
 
@@ -178,7 +188,7 @@ def _fetch_via_scrapingant(url: str, api_key: str) -> str:
         log.warning("ScrapingAnt attempt %d/3 returned %d for %s",
                     attempt, r.status_code, url.split('/ua/')[1])
         if attempt < 3:
-            time.sleep(15)
+            time.sleep(20)
 
     raise RuntimeError(f"ScrapingAnt failed after 3 attempts for {url}.")
 
