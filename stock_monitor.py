@@ -68,14 +68,9 @@ PRODUCTS: list[Product] = [
         state_file = STATE_DIR / "stock_clear_wrap.txt",
     ),
     Product(
-        name       = "** INR21700-M50LT 4930mAh 14.4A",
-        url        = ORIGIN + "/ua/m50lt.html",
-        state_file = STATE_DIR / "stock_m50lt.txt",
-    ),
-    Product(
-        name       = "EVE INR21700-58E 5700mAh 16.8A",
-        url        = ORIGIN + "/ua/eve-inr21700-58e-5700mah-16-8a.html",
-        state_file = STATE_DIR / "stock_eve_58e.txt",
+        name       = "Japcell INR18650 3500mAh 8A",
+        url        = ORIGIN + "/ua/japcell-inr18650-3500mah.html",
+        state_file = STATE_DIR / "stock_japcell.txt",
     ),
 ]
 
