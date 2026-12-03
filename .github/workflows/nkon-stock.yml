@@ -2,7 +2,7 @@ name: NKON stock monitor
 
 on:
   schedule:
-    - cron: '0 */2 * * *'   # every 2 hours (fits ScraperAPI free 1000 credits/month)
+    - cron: '0 6 * * *'   # 08:00 Kyiv time (UTC+2) every day
   workflow_dispatch:
     inputs:
       mode:
