@@ -158,7 +158,7 @@ def _detect_stock_from_html(html: str, product: Product) -> Stock:
 
 
 # ---------------------------------------------------------------------------
-# Fetch via ScraperAPI
+# Fetch via ScraperAPI with per-request retry
 # ---------------------------------------------------------------------------
 def _fetch_via_scraperapi(url: str, api_key: str) -> str:
     from curl_cffi import requests as cf_requests
@@ -166,16 +166,20 @@ def _fetch_via_scraperapi(url: str, api_key: str) -> str:
     params = {
         "api_key":      api_key,
         "url":          url,
-        "render":       "true",    # JS rendering needed for Cloudflare
-        "country_code": "nl",      # NL IP works against nkon.nl
+        "render":       "true",
+        "country_code": "nl",
     }
     api_url = "https://api.scraperapi.com/?" + urllib.parse.urlencode(params)
-    r = cf_requests.get(api_url, timeout=60, impersonate="chrome131")
-    if r.status_code == 500:
-        raise RuntimeError(f"ScraperAPI failed (500) for {url} — quota may be exceeded.")
-    if r.status_code != 200:
-        raise RuntimeError(f"ScraperAPI returned HTTP {r.status_code} for {url}.")
-    return r.text
+
+    for attempt in range(1, 4):
+        r = cf_requests.get(api_url, timeout=90, impersonate="chrome131")
+        if r.status_code == 200:
+            return r.text
+        log.warning("ScraperAPI attempt %d/3 returned %d for %s", attempt, r.status_code, url.split('/ua/')[1])
+        if attempt < 3:
+            time.sleep(15)
+
+    raise RuntimeError(f"ScraperAPI failed after 3 attempts for {url}.")
 
 
 # ---------------------------------------------------------------------------
@@ -192,33 +196,16 @@ def _run_session() -> dict[Product, Stock]:
         status = _detect_stock_from_html(html, product)
         results[product] = status
         log.info("[%s] %s", product.name, status.value)
-        time.sleep(2)   # small delay between requests
+        time.sleep(3)
 
     return results
 
 
 # ---------------------------------------------------------------------------
-# Public check with retry
+# Public check (no outer retry — inner retry handles 500s)
 # ---------------------------------------------------------------------------
 def check_all() -> dict[Product, Stock]:
-    last_exc: Exception | None = None
-
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            results = _run_session()
-            if attempt > 1:
-                log.info("Succeeded on attempt %d.", attempt)
-            return results
-        except Exception as exc:
-            last_exc = exc
-            log.warning("Attempt %d/%d failed: %s", attempt, MAX_RETRIES, exc)
-            if attempt < MAX_RETRIES:
-                log.info("Retrying in %d s...", RETRY_DELAY_S)
-                time.sleep(RETRY_DELAY_S)
-
-    raise RuntimeError(
-        f"All {MAX_RETRIES} attempts failed. Last error: {last_exc}"
-    ) from last_exc
+    return _run_session()
 
 
 # ---------------------------------------------------------------------------
