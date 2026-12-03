@@ -67,11 +67,6 @@ PRODUCTS: list[Product] = [
         url        = ORIGIN + "/ua/bak-n21700cg-5000mah-10-2a-clear-wrap.html",
         state_file = STATE_DIR / "stock_clear_wrap.txt",
     ),
-    Product(
-        name       = "Japcell INR18650 3500mAh 8A",
-        url        = ORIGIN + "/ua/japcell-inr18650-3500mah.html",
-        state_file = STATE_DIR / "stock_japcell.txt",
-    ),
 ]
 
 
