@@ -2,7 +2,9 @@ name: NKON stock monitor
 
 on:
   schedule:
-    - cron: '*/20 6-21 * * *'  # every 20 min from 08:00 to 23:00 Kyiv (UTC+2)
+    - cron: '*/20 6-21 * * *'  # fallback, GitHub may delay
+  repository_dispatch:
+    types: [cron-trigger]       # triggered by cron-job.org
   workflow_dispatch:
     inputs:
       mode:
