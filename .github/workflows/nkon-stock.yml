@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: nkon-monitor
+  cancel-in-progress: false   # let the running job finish, skip the queued one
+
 jobs:
   check:
     runs-on: ubuntu-24.04
