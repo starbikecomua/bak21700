@@ -67,16 +67,6 @@ PRODUCTS: list[Product] = [
         url        = ORIGIN + "/ua/bak-n21700cg-5000mah-10-2a-clear-wrap.html",
         state_file = STATE_DIR / "stock_clear_wrap.txt",
     ),
-    Product(
-        name       = "EVE INR21700-40P 4000mAh 50A",
-        url        = ORIGIN + "/ua/eve-inr21700-40p-4000mah-50a.html",
-        state_file = STATE_DIR / "stock_eve_40p.txt",
-    ),
-    Product(
-        name       = "Tenpower INR21700-50ME 5000mAh 15A",
-        url        = ORIGIN + "/ua/tenpower-inr21700-50me-5000mah-15a.html",
-        state_file = STATE_DIR / "stock_tenpower.txt",
-    ),
 ]
 
 
