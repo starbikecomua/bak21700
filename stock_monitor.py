@@ -158,8 +158,108 @@ def _detect_stock_from_html(html: str, product: Product) -> Stock:
 
 
 # ---------------------------------------------------------------------------
-# Fetch via ScrapingAnt with per-request retry
+# Catalog monitor — finds products under price threshold
 # ---------------------------------------------------------------------------
+CATALOG_URL = (
+    ORIGIN + "/ua/rechargeable/li-ion/21700-20700-size.html"
+    "?product_list_order=price"
+    "&stock_availability%5B0%5D=%D0%B2+%D0%BD%D0%B0%D1%8F%D0%B2%D0%BD%D0%BE%D1%81%D1%82%D1%96"
+    "&stock_availability%5B1%5D=%D0%BF%D0%BE%D0%BF%D0%B5%D1%80%D0%B5%D0%B4%D0%BD%D1%94+%D0%B7%D0%B0%D0%BC%D0%BE%D0%B2%D0%BB%D0%B5%D0%BD%D0%BD%D1%8F"
+)
+PRICE_THRESHOLD = 1.30   # EUR
+CATALOG_STATE   = STATE_DIR / "catalog_notified.txt"
+
+
+@dataclass(frozen=True)
+class CatalogItem:
+    name:   str
+    url:    str
+    prices: list[float]
+
+    @property
+    def min_price(self) -> float:
+        return min(self.prices)
+
+
+def _parse_catalog_page(html: str) -> list[CatalogItem]:
+    items = []
+    seen_urls: set[str] = set()
+    for block in re.findall(
+        r'<li[^>]*class="[^"]*product-item[^"]*"[^>]*>(.*?)</li>', html, re.DOTALL
+    ):
+        link  = re.search(r'href="(https://www\.nkon\.nl/ua/[^"]+\.html)"', block)
+        name  = re.search(r'class="product-item-link"[^>]*>(.*?)</a>', block, re.DOTALL)
+        prices_raw = re.findall(r'data-price-amount="([^"]+)"', block)
+
+        if not link or not prices_raw:
+            continue
+
+        url = link.group(1)
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+
+        nm     = re.sub(r'\s+', ' ', name.group(1)).strip() if name else url.split('/')[-1]
+        prices = [float(p) for p in prices_raw if p]
+
+        # Only real battery cells — must have mAh in name
+        if 'mah' not in nm.lower():
+            continue
+
+        items.append(CatalogItem(name=nm, url=url, prices=prices))
+    return items
+
+
+def check_catalog() -> list[CatalogItem]:
+    """Fetch pages 1 and 2, return items with min_price < PRICE_THRESHOLD."""
+    api_key = setting("SCRAPINGANT_KEY")
+    if not api_key:
+        raise RuntimeError("Configure SCRAPINGANT_KEY.")
+
+    found: list[CatalogItem] = []
+    seen_urls: set[str] = set()
+    for page in [1, 2]:
+        url = CATALOG_URL + (f"&p={page}" if page > 1 else "")
+        html = _fetch_via_scrapingant(url, api_key)
+        items = _parse_catalog_page(html)
+        log.info("Catalog page %d: %d items parsed", page, len(items))
+        for item in items:
+            if item.url in seen_urls:
+                continue
+            seen_urls.add(item.url)
+            if item.min_price < PRICE_THRESHOLD:
+                found.append(item)
+                log.info("  CHEAP: %.2f EUR — %s", item.min_price, item.name)
+        time.sleep(2)
+
+    return found
+
+
+def record_catalog(cheap_items: list[CatalogItem]) -> None:
+    """Send Telegram only for items not yet notified. Persist notified URLs."""
+    notified: set[str] = set()
+    if CATALOG_STATE.exists():
+        notified = set(CATALOG_STATE.read_text(encoding="utf-8").splitlines())
+
+    new_items = [i for i in cheap_items if i.url not in notified]
+
+    for item in new_items:
+        prices_str = " / ".join(f"{p:.2f} EUR" for p in sorted(item.prices))
+        send_telegram(
+            f"Дешевий товар на NKON (< {PRICE_THRESHOLD} EUR)!\n"
+            f"{item.name}\n"
+            f"Ціна: {prices_str}\n"
+            f"{item.url}"
+        )
+        log.info("Telegram sent for cheap item: %s", item.name)
+        notified.add(item.url)
+
+    # Remove URLs that are no longer cheap (price went up) so we re-notify if cheap again
+    still_cheap_urls = {i.url for i in cheap_items}
+    notified = notified & still_cheap_urls  # keep only currently cheap ones
+
+    CATALOG_STATE.parent.mkdir(parents=True, exist_ok=True)
+    CATALOG_STATE.write_text("\n".join(sorted(notified)), encoding="utf-8")
 def _fetch_via_scrapingant(url: str, api_key: str) -> str:
     from curl_cffi import requests as cf_requests
 
@@ -259,6 +359,11 @@ def main() -> None:
             log.info("Telegram notification sent for: %s", p.name)
 
         record_stock(product.state_file, current, _notify)
+
+    # Catalog price monitor
+    cheap = check_catalog()
+    log.info("Catalog check done: %d cheap items found", len(cheap))
+    record_catalog(cheap)
 
 
 if __name__ == "__main__":
