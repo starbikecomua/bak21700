@@ -171,6 +171,40 @@ CATALOG_STATE   = STATE_DIR / "catalog_notified.txt"
 
 
 @dataclass(frozen=True)
+class Catalog:
+    name:       str
+    base_url:   str
+    threshold:  float
+    state_file: Path
+
+
+CATALOGS: list[Catalog] = [
+    Catalog(
+        name       = "21700/20700",
+        base_url   = (
+            ORIGIN + "/ua/rechargeable/li-ion/21700-20700-size.html"
+            "?product_list_order=price"
+            "&stock_availability%5B0%5D=%D0%B2+%D0%BD%D0%B0%D1%8F%D0%B2%D0%BD%D0%BE%D1%81%D1%82%D1%96"
+            "&stock_availability%5B1%5D=%D0%BF%D0%BE%D0%BF%D0%B5%D1%80%D0%B5%D0%B4%D0%BD%D1%94+%D0%B7%D0%B0%D0%BC%D0%BE%D0%B2%D0%BB%D0%B5%D0%BD%D0%BD%D1%8F"
+        ),
+        threshold  = 1.30,
+        state_file = STATE_DIR / "catalog_21700_notified.txt",
+    ),
+    Catalog(
+        name       = "18650",
+        base_url   = (
+            ORIGIN + "/ua/rechargeable/li-ion/18650-size.html"
+            "?product_list_order=price"
+            "&stock_availability%5B0%5D=%D0%BF%D0%BE%D0%BF%D0%B5%D1%80%D0%B5%D0%B4%D0%BD%D1%94+%D0%B7%D0%B0%D0%BC%D0%BE%D0%B2%D0%BB%D0%B5%D0%BD%D0%BD%D1%8F"
+            "&stock_availability%5B1%5D=%D0%B2+%D0%BD%D0%B0%D1%8F%D0%B2%D0%BD%D0%BE%D1%81%D1%82%D1%96"
+        ),
+        threshold  = 0.65,
+        state_file = STATE_DIR / "catalog_18650_notified.txt",
+    ),
+]
+
+
+@dataclass(frozen=True)
 class CatalogItem:
     name:   str
     url:    str
@@ -210,8 +244,8 @@ def _parse_catalog_page(html: str) -> list[CatalogItem]:
     return items
 
 
-def check_catalog() -> list[CatalogItem]:
-    """Fetch pages 1 and 2, return items with min_price < PRICE_THRESHOLD."""
+def check_catalog(catalog: Catalog) -> list[CatalogItem]:
+    """Fetch pages 1 and 2, return items with min_price < catalog.threshold."""
     api_key = setting("SCRAPINGANT_KEY")
     if not api_key:
         raise RuntimeError("Configure SCRAPINGANT_KEY.")
@@ -219,15 +253,15 @@ def check_catalog() -> list[CatalogItem]:
     found: list[CatalogItem] = []
     seen_urls: set[str] = set()
     for page in [1, 2]:
-        url = CATALOG_URL + (f"&p={page}" if page > 1 else "")
+        url = catalog.base_url + (f"&p={page}" if page > 1 else "")
         html = _fetch_via_scrapingant(url, api_key)
         items = _parse_catalog_page(html)
-        log.info("Catalog page %d: %d items parsed", page, len(items))
+        log.info("Catalog [%s] page %d: %d items", catalog.name, page, len(items))
         for item in items:
             if item.url in seen_urls:
                 continue
             seen_urls.add(item.url)
-            if item.min_price < PRICE_THRESHOLD:
+            if item.min_price < catalog.threshold:
                 found.append(item)
                 log.info("  CHEAP: %.2f EUR — %s", item.min_price, item.name)
         time.sleep(2)
@@ -235,18 +269,18 @@ def check_catalog() -> list[CatalogItem]:
     return found
 
 
-def record_catalog(cheap_items: list[CatalogItem]) -> None:
+def record_catalog(catalog: Catalog, cheap_items: list[CatalogItem]) -> None:
     """Send Telegram only for items not yet notified. Persist notified URLs."""
     notified: set[str] = set()
-    if CATALOG_STATE.exists():
-        notified = set(CATALOG_STATE.read_text(encoding="utf-8").splitlines())
+    if catalog.state_file.exists():
+        notified = set(catalog.state_file.read_text(encoding="utf-8").splitlines())
 
     new_items = [i for i in cheap_items if i.url not in notified]
 
     for item in new_items:
         prices_str = " / ".join(f"{p:.2f} EUR" for p in sorted(item.prices))
         send_telegram(
-            f"Дешевий товар на NKON (< {PRICE_THRESHOLD} EUR)!\n"
+            f"Дешевий товар на NKON (< {catalog.threshold} EUR)!\n"
             f"{item.name}\n"
             f"Ціна: {prices_str}\n"
             f"{item.url}"
@@ -254,12 +288,12 @@ def record_catalog(cheap_items: list[CatalogItem]) -> None:
         log.info("Telegram sent for cheap item: %s", item.name)
         notified.add(item.url)
 
-    # Remove URLs that are no longer cheap (price went up) so we re-notify if cheap again
+    # Keep only currently cheap URLs so we re-notify if price drops again
     still_cheap_urls = {i.url for i in cheap_items}
-    notified = notified & still_cheap_urls  # keep only currently cheap ones
+    notified = notified & still_cheap_urls
 
-    CATALOG_STATE.parent.mkdir(parents=True, exist_ok=True)
-    CATALOG_STATE.write_text("\n".join(sorted(notified)), encoding="utf-8")
+    catalog.state_file.parent.mkdir(parents=True, exist_ok=True)
+    catalog.state_file.write_text("\n".join(sorted(notified)), encoding="utf-8")
 def _fetch_via_scrapingant(url: str, api_key: str) -> str:
     from curl_cffi import requests as cf_requests
 
@@ -361,9 +395,10 @@ def main() -> None:
         record_stock(product.state_file, current, _notify)
 
     # Catalog price monitor
-    cheap = check_catalog()
-    log.info("Catalog check done: %d cheap items found", len(cheap))
-    record_catalog(cheap)
+    for catalog in CATALOGS:
+        cheap = check_catalog(catalog)
+        log.info("Catalog [%s]: %d cheap items found", catalog.name, len(cheap))
+        record_catalog(catalog, cheap)
 
 
 if __name__ == "__main__":
